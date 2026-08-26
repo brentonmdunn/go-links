@@ -1,0 +1,9 @@
+{
+  "cal": "https://calendar.google.com",
+  "calendar": "https://calendar.google.com",
+  "mail": "https://mail.google.com",
+  "drive": "https://drive.google.com",
+  "gh": "https://github.com/{*}",
+  "docs": "https://docs.google.com/document/u/0/",
+  "meet": "https://meet.google.com"
+}
