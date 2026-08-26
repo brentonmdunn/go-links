@@ -10,12 +10,15 @@ import (
 	"flag"
 	"html"
 	"log"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -51,9 +54,18 @@ func (s *store) reload() {
 		log.Printf("parse %s: %v (keeping previous links)", s.path, err)
 		return
 	}
+	// Targets from disk get the same scheme check as targets from the form.
+	// links.json is meant to be hand-editable, so it is untrusted input: without
+	// this, a "javascript:" entry becomes both an href on the index page and a
+	// Location header on redirect.
 	norm := make(map[string]string, len(m))
 	for k, v := range m {
-		norm[normalize(k)] = v
+		t, ok := normalizeTarget(strings.TrimSpace(v))
+		if !ok {
+			log.Printf("%s: dropping %q — %q is not an http(s) URL", s.path, k, v)
+			continue
+		}
+		norm[normalize(k)] = t
 	}
 
 	s.mu.Lock()
@@ -71,15 +83,35 @@ func (s *store) save() error {
 	b = append(b, '\n')
 
 	// Write via temp file + rename so a crash can't leave a truncated links.json.
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o666); err != nil {
+	// The temp name has to be unique: with a single shared "links.json.tmp",
+	// two concurrent saves interleave one's write with the other's rename and
+	// land corrupt JSON on disk.
+	dir := filepath.Dir(s.path)
+	f, err := os.CreateTemp(dir, ".links-*.json")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp) // no-op once the rename below succeeds
+	if _, err := f.Write(b); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	// The daemon runs as root, so a root-owned 0644 file would be un-editable by
+	// the human who owns the config. Hand ownership back instead of granting
+	// world-write — 0666 let any account on the machine rewrite the link table.
+	if uid, gid, ok := owner(s.path, dir); ok {
+		os.Chown(tmp, uid, gid)
+	}
+	if err := os.Chmod(tmp, 0o644); err != nil {
 		return err
 	}
 	if err := os.Rename(tmp, s.path); err != nil {
 		return err
 	}
-	// The daemon runs as root; keep the file editable by the human who owns it.
-	os.Chmod(s.path, 0o666)
 
 	if fi, err := os.Stat(s.path); err == nil {
 		s.mu.Lock()
@@ -87,6 +119,21 @@ func (s *store) save() error {
 		s.mu.Unlock()
 	}
 	return nil
+}
+
+// owner reports the uid/gid that should own links.json: whoever owns it now,
+// falling back to the owner of its directory the first time it is created.
+func owner(path, dir string) (int, int, bool) {
+	for _, p := range []string{path, dir} {
+		fi, err := os.Stat(p)
+		if err != nil {
+			continue
+		}
+		if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+			return int(st.Uid), int(st.Gid), true
+		}
+	}
+	return 0, 0, false
 }
 
 func normalize(k string) string {
@@ -152,7 +199,43 @@ func normalizeTarget(t string) (string, bool) {
 	return "https://" + t, true
 }
 
+// allowedHosts are the names this server answers to. Binding to 127.0.0.1 is
+// not a boundary against a browser: an attacker's domain can resolve to
+// 127.0.0.1 (DNS rebinding) and then read and write the link table as
+// same-origin. Checking Host is what actually stops that.
+var allowedHosts = map[string]bool{
+	"go": true, "localhost": true, "127.0.0.1": true, "::1": true, "": true,
+}
+
+func hostAllowed(h string) bool {
+	if host, _, err := net.SplitHostPort(h); err == nil {
+		h = host
+	}
+	return allowedHosts[strings.ToLower(strings.Trim(h, "[]"))]
+}
+
+// sameOrigin guards the state-changing endpoints. A form POST is a CORS
+// "simple request" that needs no preflight, so without this check any page you
+// happen to visit can submit to http://go/_save and silently repoint a
+// shortcut at a phishing page. An absent Origin means a non-browser client
+// (curl); browsers attach one to every cross-origin form POST.
+func sameOrigin(r *http.Request) bool {
+	o := r.Header.Get("Origin")
+	if o == "" {
+		return true
+	}
+	u, err := url.Parse(o)
+	if err != nil {
+		return false
+	}
+	return hostAllowed(u.Host)
+}
+
 func (s *store) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !hostAllowed(r.Host) {
+		http.Error(w, "unrecognized Host", http.StatusForbidden)
+		return
+	}
 	s.reload()
 
 	switch r.URL.Path {
@@ -169,7 +252,7 @@ func (s *store) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("ok"))
 		return
 	case "/":
-		s.index(w, "", "")
+		s.index(w, http.StatusOK, "", "")
 		return
 	}
 
@@ -180,8 +263,7 @@ func (s *store) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.WriteHeader(http.StatusNotFound)
-	s.index(w, normalize(r.URL.Path), "")
+	s.index(w, http.StatusNotFound, normalize(r.URL.Path), "")
 }
 
 func (s *store) handleSave(w http.ResponseWriter, r *http.Request) {
@@ -189,20 +271,25 @@ func (s *store) handleSave(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
+	if !sameOrigin(r) {
+		http.Error(w, "cross-origin request refused", http.StatusForbidden)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	name := normalize(r.FormValue("name"))
 	target := strings.TrimSpace(r.FormValue("url"))
 
 	if name == "" || target == "" {
-		s.index(w, name, "Both a shortcut and a destination are required.")
+		s.index(w, http.StatusBadRequest, name, "Both a shortcut and a destination are required.")
 		return
 	}
 	if strings.HasPrefix(name, "_") {
-		s.index(w, name, "Shortcuts starting with _ are reserved.")
+		s.index(w, http.StatusBadRequest, name, "Shortcuts starting with _ are reserved.")
 		return
 	}
 	target, ok := normalizeTarget(target)
 	if !ok {
-		s.index(w, name, "Destination must be an http:// or https:// URL.")
+		s.index(w, http.StatusBadRequest, name, "Destination must be an http:// or https:// URL.")
 		return
 	}
 
@@ -211,7 +298,10 @@ func (s *store) handleSave(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 
 	if err := s.save(); err != nil {
-		s.index(w, name, "Could not write links.json: "+err.Error())
+		// Detail goes to the log, not to the page: the response is reachable
+		// cross-origin in ways the error text need not be.
+		log.Printf("save %s: %v", s.path, err)
+		s.index(w, http.StatusInternalServerError, name, "Could not save links. Check the log.")
 		return
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
@@ -222,12 +312,18 @@ func (s *store) handleDelete(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
+	if !sameOrigin(r) {
+		http.Error(w, "cross-origin request refused", http.StatusForbidden)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	s.mu.Lock()
 	delete(s.links, normalize(r.FormValue("name")))
 	s.mu.Unlock()
 
 	if err := s.save(); err != nil {
-		s.index(w, "", "Could not write links.json: "+err.Error())
+		log.Printf("save %s: %v", s.path, err)
+		s.index(w, http.StatusInternalServerError, "", "Could not save links. Check the log.")
 		return
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
@@ -237,14 +333,18 @@ func esc(s string) string { return html.EscapeString(s) }
 
 // index renders the whole UI. prefill seeds the shortcut box (used by the
 // not-found page so a missing link is one click from existing).
-func (s *store) index(w http.ResponseWriter, prefill, errMsg string) {
+func (s *store) index(w http.ResponseWriter, status int, prefill, errMsg string) {
+	// Copy keys *and* values under the lock. Keeping only the map reference and
+	// reading it after RUnlock races with the writes in handleSave/handleDelete,
+	// and Go turns a concurrent map read/write into an unrecoverable fatal error.
 	s.mu.RLock()
 	names := make([]string, 0, len(s.links))
-	for k := range s.links {
+	links := make(map[string]string, len(s.links))
+	for k, v := range s.links {
 		names = append(names, k)
+		links[k] = v
 	}
 	sort.Strings(names)
-	links := s.links
 	s.mu.RUnlock()
 
 	var b strings.Builder
@@ -284,7 +384,15 @@ func (s *store) index(w http.ResponseWriter, prefill, errMsg string) {
 
 	b.WriteString(`<script>` + js + `</script>`)
 
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	// Headers must be set before WriteHeader — the not-found path used to call
+	// WriteHeader first, which silently dropped everything set here.
+	h := w.Header()
+	h.Set("Content-Type", "text/html; charset=utf-8")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Content-Security-Policy",
+		"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
+	w.WriteHeader(status)
 	w.Write([]byte(b.String()))
 }
 

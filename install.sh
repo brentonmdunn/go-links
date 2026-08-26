@@ -30,7 +30,10 @@ if [ ! -f "$LINKS" ]; then
   if [ -f "$SRC/links.json" ]; then cp "$SRC/links.json" "$LINKS"; else echo '{}' > "$LINKS"; fi
 fi
 chown -R "$REAL_USER" "$CONF"
-chmod 666 "$LINKS"
+# 0644, not 0666: the chown above is what keeps links.json editable by you.
+# World-write additionally let any account on the machine rewrite the link
+# table that the root daemon serves.
+chmod 644 "$LINKS"
 
 if grep -qE '^[[:space:]]*127\.0\.0\.1[[:space:]]+go[[:space:]]*$' /etc/hosts; then
   echo "==> /etc/hosts already has go"
