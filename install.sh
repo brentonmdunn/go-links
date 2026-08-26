@@ -47,7 +47,9 @@ if [ "$(id -u)" -ne 0 ]; then
   command -v go >/dev/null || { echo "go is not installed (brew install go)"; exit 1; }
   echo "==> building"
   (cd "$SRC" && go build -trimpath -ldflags="-s -w" -o "$SRC/golinks" .)
-  echo "==> the rest needs sudo (port 80, /etc/hosts, LaunchDaemon)"
+  echo "==> next step needs your Mac password so the installer can finish setup"
+  echo "    (it uses port 80, adds a line to /etc/hosts, and installs a LaunchDaemon"
+  echo "     so go/ links keep working after you restart)"
   exec sudo REAL_USER="$(id -un)" REAL_HOME="$HOME" \
        PRESET="$PRESET" FORCE="$FORCE" "$0"
 fi
