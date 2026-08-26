@@ -8,13 +8,48 @@ SRC="$(cd "$(dirname "$0")" && pwd)"
 BIN=/usr/local/bin/golinks
 PLIST=/Library/LaunchDaemons/com.golinks.plist
 LABEL=com.golinks
+# Seeded from the environment, not just the command line: the parse loop below
+# consumes "$@", so the sudo re-exec has no arguments left to forward and hands
+# these across as env vars instead.
+PRESET="${PRESET:-}"
+FORCE="${FORCE:-}"
+
+usage() {
+  echo "usage: ./install.sh [--<preset>|--preset <name>] [--force]"
+  echo
+  echo "presets (presets/*.json):"
+  for p in "$SRC"/presets/*.json; do [ -e "$p" ] && basename "$p" .json; done |
+    sort | tr '\n' ' ' | fmt -w 72 | sed 's/^/  /'
+  echo
+  echo "A preset seeds links.json with a starter set. Shortcuts you already have"
+  echo "are left alone unless you pass --force."
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --preset) [ $# -ge 2 ] || { echo "--preset needs a name"; usage; exit 1; }
+              PRESET="$2"; shift 2 ;;
+    --force)  FORCE=-force; shift ;;
+    -h|--help) usage; exit 0 ;;
+    --*) PRESET="${1#--}"; shift ;;
+    *) echo "unknown argument: $1"; usage; exit 1 ;;
+  esac
+done
+
+if [ -n "$PRESET" ]; then
+  PRESET_FILE="$SRC/presets/$PRESET.json"
+  # Reject path tricks: --preset ../../etc/whatever should not resolve.
+  case "$PRESET" in */*|.*) echo "invalid preset name: $PRESET"; exit 1 ;; esac
+  [ -f "$PRESET_FILE" ] || { echo "no such preset: $PRESET"; usage; exit 1; }
+fi
 
 if [ "$(id -u)" -ne 0 ]; then
   command -v go >/dev/null || { echo "go is not installed (brew install go)"; exit 1; }
   echo "==> building"
   (cd "$SRC" && go build -trimpath -ldflags="-s -w" -o "$SRC/golinks" .)
   echo "==> the rest needs sudo (port 80, /etc/hosts, LaunchDaemon)"
-  exec sudo REAL_USER="$(id -un)" REAL_HOME="$HOME" "$0" "$@"
+  exec sudo REAL_USER="$(id -un)" REAL_HOME="$HOME" \
+       PRESET="$PRESET" FORCE="$FORCE" "$0"
 fi
 
 : "${REAL_USER:?run this without sudo; it will escalate on its own}"
@@ -34,6 +69,13 @@ chown -R "$REAL_USER" "$CONF"
 # World-write additionally let any account on the machine rewrite the link
 # table that the root daemon serves.
 chmod 644 "$LINKS"
+
+if [ -n "$PRESET" ]; then
+  echo "==> merging the $PRESET preset"
+  # The binary does the merge so it is real JSON handling, and so save() hands
+  # ownership of links.json back to you rather than leaving it root-owned.
+  "$BIN" -links "$LINKS" -merge "$SRC/presets/$PRESET.json" $FORCE
+fi
 
 if grep -qE '^[[:space:]]*127\.0\.0\.1[[:space:]]+go[[:space:]]*$' /etc/hosts; then
   echo "==> /etc/hosts already has go"

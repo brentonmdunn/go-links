@@ -1,0 +1,15 @@
+{
+  "canvas": "https://canvas.ucsc.edu",
+  "catalog": "https://catalog.ucsc.edu",
+  "home": "https://www.ucsc.edu",
+  "housing": "https://housing.ucsc.edu",
+  "it": "https://help.ucsc.edu",
+  "jobs": "https://jobs.ucsc.edu",
+  "library": "https://library.ucsc.edu",
+  "map": "https://maps.ucsc.edu",
+  "my": "https://my.ucsc.edu",
+  "myucsc": "https://my.ucsc.edu",
+  "pisa": "https://pisa.ucsc.edu/class_search/",
+  "portal": "https://my.ucsc.edu",
+  "registrar": "https://registrar.ucsc.edu"
+}

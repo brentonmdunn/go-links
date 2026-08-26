@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -136,6 +137,57 @@ func owner(path, dir string) (int, int, bool) {
 	return 0, 0, false
 }
 
+// mergeFile folds a preset file (same shape as links.json) into the store and
+// writes it back. Existing shortcuts win unless force is set, so re-running the
+// installer with a preset never clobbers links you have edited yourself.
+func (s *store) mergeFile(path string, force bool) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	m := map[string]string{}
+	if err := json.Unmarshal(b, &m); err != nil {
+		return err
+	}
+
+	names := make([]string, 0, len(m))
+	for k := range m {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+
+	var added, kept int
+	s.mu.Lock()
+	for _, raw := range names {
+		k := normalize(raw)
+		if k == "" || strings.HasPrefix(k, "_") {
+			log.Printf("%s: skipping %q — not a usable shortcut", path, raw)
+			continue
+		}
+		t, ok := normalizeTarget(strings.TrimSpace(m[raw]))
+		if !ok {
+			log.Printf("%s: skipping %q — %q is not an http(s) URL", path, raw, m[raw])
+			continue
+		}
+		if cur, exists := s.links[k]; exists && !force {
+			if cur != t {
+				kept++
+				log.Printf("keeping go/%s → %s (preset wanted %s; -force to overwrite)", k, cur, t)
+			}
+			continue
+		}
+		s.links[k] = t
+		added++
+	}
+	s.mu.Unlock()
+
+	if err := s.save(); err != nil {
+		return err
+	}
+	log.Printf("merged %s: %d set, %d left alone", path, added, kept)
+	return nil
+}
+
 func normalize(k string) string {
 	return strings.Trim(strings.ToLower(strings.TrimSpace(k)), "/")
 }
@@ -157,13 +209,7 @@ func (s *store) resolve(escPath, rawQuery string) (string, bool) {
 		if !ok {
 			continue
 		}
-		rest := strings.Join(escSegs[i:], "/")
-		switch {
-		case strings.Contains(target, "{*}"):
-			target = strings.ReplaceAll(target, "{*}", rest)
-		case rest != "":
-			target = strings.TrimRight(target, "/") + "/" + rest
-		}
+		target = expand(target, strings.Join(escSegs[i:], "/"))
 		if rawQuery != "" {
 			sep := "?"
 			if strings.Contains(target, "?") {
@@ -174,6 +220,42 @@ func (s *store) resolve(escPath, rawQuery string) (string, bool) {
 		return target, true
 	}
 	return "", false
+}
+
+// placeholder matches {*} and its case-folding variants {*upper} / {*lower}.
+// Case matters on the far end more often than you would like:
+// catalog.ucsd.edu/courses/CSE.html is a page, /courses/cse.html is a 404, so
+// go/catalog/cse has to uppercase the leftover on its way into the target.
+var placeholder = regexp.MustCompile(`\{\*(upper|lower)?\}`)
+
+// expand splices the leftover path into a target. With no placeholder the
+// leftover is appended instead.
+func expand(target, rest string) string {
+	loc := placeholder.FindStringIndex(target)
+	if loc == nil {
+		if rest == "" {
+			return target
+		}
+		return strings.TrimRight(target, "/") + "/" + rest
+	}
+	// Nothing left over: a template is not a destination. Splicing "" in would
+	// build .../courses/.html, and truncating at the placeholder can land on a
+	// directory the site refuses to list, so fall back to the site root.
+	if rest == "" {
+		if u, err := url.Parse(target); err == nil && u.Scheme != "" && u.Host != "" {
+			return u.Scheme + "://" + u.Host
+		}
+		return target[:loc[0]]
+	}
+	return placeholder.ReplaceAllStringFunc(target, func(m string) string {
+		switch m {
+		case "{*upper}":
+			return strings.ToUpper(rest)
+		case "{*lower}":
+			return strings.ToLower(rest)
+		}
+		return rest
+	})
 }
 
 // normalizeTarget lets you type "github.com/you" and get https:// for free,
@@ -365,7 +447,7 @@ func (s *store) index(w http.ResponseWriter, status int, prefill, errMsg string)
 <input name=name placeholder=calendar autocomplete=off spellcheck=false value="` + esc(prefill) + `" required>
 <input name=url type=text placeholder="https://calendar.google.com" autocomplete=off spellcheck=false required>
 <button>Save</button></form>
-<p class=hint>Use <code>{*}</code> for the rest of the path — <code>gh</code> &rarr; <code>https://github.com/you/{*}</code> makes <code>go/gh/myrepo</code> work. Without <code>{*}</code> the leftover path is appended.</p>`)
+<p class=hint>Use <code>{*}</code> for the rest of the path — <code>gh</code> &rarr; <code>https://github.com/you/{*}</code> makes <code>go/gh/myrepo</code> work. Without <code>{*}</code> the leftover path is appended. <code>{*upper}</code> and <code>{*lower}</code> fold the case first, for sites that care.</p>`)
 
 	if len(names) == 0 {
 		b.WriteString(`<p class=empty>No links yet.</p>`)
@@ -440,6 +522,8 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:80", "listen address (loopback only by default)")
 	def := filepath.Join(os.Getenv("HOME"), ".config", "golinks", "links.json")
 	path := flag.String("links", def, "path to links.json")
+	merge := flag.String("merge", "", "merge a preset file into links.json and exit (existing shortcuts win)")
+	force := flag.Bool("force", false, "with -merge, let the preset overwrite existing shortcuts")
 	flag.Parse()
 
 	s := &store{path: *path, links: map[string]string{}}
@@ -450,6 +534,13 @@ func main() {
 		}
 	}
 	s.reload()
+
+	if *merge != "" {
+		if err := s.mergeFile(*merge, *force); err != nil {
+			log.Fatalf("merge %s: %v", *merge, err)
+		}
+		return
+	}
 
 	srv := &http.Server{
 		Addr:              *addr,

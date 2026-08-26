@@ -21,6 +21,49 @@ for the three privileged steps (see below). It prints what it does at each stage
 
 Then open <http://go/> and add a link.
 
+### Presets
+
+`presets/*.json` are starter link packs. Pass one as a flag to seed `links.json`
+during install:
+
+```sh
+./install.sh --ucsd          # or: ./install.sh --preset ucsd
+```
+
+That gets you `go/tss` → sis.ucsd.edu, `go/canvas` → canvas.ucsd.edu, plus
+webreg, tritonlink, blink, capes, gradescope and friends — see
+[`presets/ucsd.json`](presets/ucsd.json) for the full list.
+
+There is a preset for every UC and Cal State campus, plus Northwestern. Each has
+the campus LMS under both `canvas` and its local name (`go/bcourses`,
+`go/bruinlearn`, `go/catcourses`, `go/beachboard`, `go/ilearn`…), the student
+portal under `my` and `portal`, and the usual `catalog` / `library` /
+`registrar` / `map` / `housing` / `it` / `jobs` / `home`, plus campus-specific
+extras (`go/gold`, `go/websoc`, `go/soc`, `go/pisa`, `go/caesar`, `go/rweb`).
+
+| | |
+|---|---|
+| **UC** | `berkeley` `ucla` `ucsd` `ucsb` `uci` `ucdavis` `ucr` `ucsc` `ucmerced` `ucsf` |
+| **CSU** | `csub` `csuci` `csuchico` `csudh` `csueastbay` `fresnostate` `fullerton` `humboldt` `csulb` `calstatela` `csum` `csumb` `csun` `cpp` `csus` `csusb` `sdsu` `sfsu` `sjsu` `calpoly` `csusm` `sonoma` `csustan` |
+| **Other** | `northwestern` |
+
+`./install.sh --help` lists whatever is in `presets/`. Every URL in every preset
+was checked against the live site before it shipped, but campuses do rename
+things — a dead one is a one-line fix in the JSON, or an edit at <http://go/>.
+
+Merging is additive and safe to re-run: shortcuts you already have keep their
+targets and the installer says which ones it left alone. `--force` lets the
+preset overwrite them instead. Adding your own preset is just dropping another
+JSON file in `presets/` — same shape as `links.json`.
+
+You can also merge into an existing install at any time:
+
+```sh
+golinks -links ~/.config/golinks/links.json -merge presets/ucsd.json
+```
+
+The daemon picks up the new links on the next request; no restart.
+
 To remove everything: `./uninstall.sh` (your links survive at
 `~/.config/golinks/links.json`).
 
@@ -69,8 +112,14 @@ is left over gets spliced into the target:
 - **`{*}`** is replaced by the leftover path. `go/gh/myrepo/pull/42` →
   `https://github.com/you/myrepo/pull/42`. Nesting to any depth works, because
   the whole remainder goes in.
+- **`{*upper}` / `{*lower}`** fold the case first, for sites whose paths care.
+  `catalog` → `https://catalog.ucsd.edu/courses/{*upper}.html` makes
+  `go/catalog/cse` land on `/courses/CSE.html`, which is the page —
+  `/courses/cse.html` is a 404.
 - **No `{*}`?** The leftover is appended. `go/drive/folder/abc` →
   `https://drive.google.com/folder/abc`.
+- **A template with nothing left over** falls back to the site root, since the
+  template itself isn't a destination: bare `go/catalog` → `catalog.ucsd.edu`.
 - **Query strings pass through.** `go/gh/repo?tab=readme` keeps `?tab=readme`.
 - **Shortcuts are case-insensitive.** `go/GH` and `go/gh` are the same link.
 - **Nothing matched?** You get the UI with the name pre-filled, so a missing

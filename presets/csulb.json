@@ -1,0 +1,14 @@
+{
+  "beachboard": "https://beachboard.csulb.edu",
+  "canvas": "https://csulb.instructure.com",
+  "catalog": "https://catalog.csulb.edu",
+  "home": "https://www.csulb.edu",
+  "housing": "https://housing.csulb.edu",
+  "it": "https://help.csulb.edu",
+  "jobs": "https://careers.csulb.edu",
+  "library": "https://www.csulb.edu/library",
+  "map": "https://map.csulb.edu",
+  "my": "https://my.csulb.edu",
+  "portal": "https://my.csulb.edu",
+  "singlesignon": "https://sso.csulb.edu"
+}

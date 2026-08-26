@@ -1,0 +1,15 @@
+{
+  "canvas": "https://elearn.ucr.edu",
+  "catalog": "https://catalog.ucr.edu",
+  "classes": "https://classes.ucr.edu",
+  "elearn": "https://elearn.ucr.edu",
+  "home": "https://www.ucr.edu",
+  "housing": "https://housing.ucr.edu",
+  "it": "https://help.ucr.edu",
+  "jobs": "https://jobs.ucr.edu",
+  "library": "https://library.ucr.edu",
+  "my": "https://rweb.ucr.edu",
+  "portal": "https://rweb.ucr.edu",
+  "registrar": "https://registrar.ucr.edu",
+  "rweb": "https://rweb.ucr.edu"
+}

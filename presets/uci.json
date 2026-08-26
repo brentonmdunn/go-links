@@ -1,0 +1,16 @@
+{
+  "canvas": "https://canvas.eee.uci.edu",
+  "catalog": "https://catalogue.uci.edu",
+  "catalogue": "https://catalogue.uci.edu",
+  "eee": "https://eee.uci.edu",
+  "home": "https://www.uci.edu",
+  "housing": "https://housing.uci.edu",
+  "jobs": "https://jobs.uci.edu",
+  "library": "https://lib.uci.edu",
+  "map": "https://map.uci.edu",
+  "my": "https://portal.uci.edu",
+  "portal": "https://portal.uci.edu",
+  "webreg": "https://www.reg.uci.edu/registrar/soc/webreg.html",
+  "websoc": "https://www.reg.uci.edu/perl/WebSoc",
+  "zotportal": "https://portal.uci.edu"
+}
